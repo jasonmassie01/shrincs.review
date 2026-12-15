@@ -4,7 +4,10 @@
 // public task rows can reach a response (ADR 0029).
 import { envelope, neutralizeForContext, type Envelope } from "@shrincs/checker";
 import type { Ctx } from "../context.ts";
+import { readRecordBody } from "../repo-body.ts";
 import type { Entry } from "./corpus.ts";
+
+const BODY_KINDS = new Set<Entry["kind"]>(["finding", "review", "decision", "lead", "graveyard", "coverage", "node"]);
 
 export type Text = string | Envelope;
 
@@ -52,17 +55,17 @@ export function full(ctx: Ctx, e: Entry, o: ViewOpts): Record<string, unknown> {
   out.facts = e.facts;
   const text: Record<string, Text> = {};
   for (const [k, v] of Object.entries(e.text)) {
-    if (!v || k === "title" || k === "summary") continue;
-    if (k === "body") {
-      const off = Math.max(0, o.bodyOffset ?? 0);
-      const max = Math.min(BODY_MAX_LIMIT, o.bodyMax ?? BODY_MAX_DEFAULT);
-      const part = v.slice(off, off + max);
-      text.body = wrap(e, part, o.boundary, "body");
-      out.body_chars = v.length;
-      out.body_next_offset = off + max < v.length ? off + max : null;
-    } else {
-      text[k] = wrap(e, v, o.boundary, k);
-    }
+    if (!v || k === "title" || k === "summary" || k === "body") continue;
+    text[k] = wrap(e, v, o.boundary, k);
+  }
+  const body = e.text.body || (e.path && BODY_KINDS.has(e.kind) ? readRecordBody(ctx.repoRoot, { path: e.path, body: "" }) : "");
+  if (body) {
+    const off = Math.max(0, o.bodyOffset ?? 0);
+    const max = Math.min(BODY_MAX_LIMIT, o.bodyMax ?? BODY_MAX_DEFAULT);
+    const part = body.slice(off, off + max);
+    text.body = wrap(e, part, o.boundary, "body");
+    out.body_chars = body.length;
+    out.body_next_offset = off + max < body.length ? off + max : null;
   }
   out.text = text;
   return out;

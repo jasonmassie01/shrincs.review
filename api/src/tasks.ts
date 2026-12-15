@@ -24,6 +24,7 @@ import type { Ctx } from "./context.ts";
 import { tx, type Db } from "./db.ts";
 import { TitleIndex } from "./dedup.ts";
 import { isBadge, isConflicted, isImplementerId, personRow, refreshAllTiers } from "./people.ts";
+import { makeBodyStripper } from "./repo-body.ts";
 import { ApiError, MIN, addMs, formatId, iso, parseIdNumber, parseJson } from "./util.ts";
 import { isBacklogged, placeNewTask, taskWindow, windowed, withPlacement } from "./window.ts";
 
@@ -583,7 +584,7 @@ export interface ImportResult {
  * ledger. `opts.settle: false` skips both settlements: a rebuild replays `task.state` (`answered-retired` /
  * `answer-reverted`) and `ledger.post` entries from the audit log itself (REQ-614).
  */
-export function importRepo(ctx: Ctx, requestId: string, actor = "system:import", repo: RepoContent = loadRepo(ctx.repoRoot), opts: { settle?: boolean } = {}): ImportResult {
+export function importRepo(ctx: Ctx, requestId: string, actor = "system:import", repo: RepoContent = loadRepo(ctx.repoRoot, undefined, undefined, makeBodyStripper(ctx.repoRoot)), opts: { settle?: boolean } = {}): ImportResult {
   ctx.governance = loadGovernance(ctx.repoRoot);
   ctx.repo = repo;
   const res: ImportResult = { imported: 0, changed: 0, retired: 0, synthesized: 0, ledger_posted: 0 };

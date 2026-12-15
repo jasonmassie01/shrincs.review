@@ -304,8 +304,6 @@ function buildStatic(ctx: Ctx, repo: RepoContent): StaticCorpus {
 function build(ctx: Ctx, repo: RepoContent): Corpus {
   const base = buildStatic(ctx, repo);
   const entries = new Map(base.entries);
-  const incoming = new Map<string, Set<string>>();
-  for (const [k, s] of base.incoming) incoming.set(k, new Set(s));
 
   const derived = deriveAll(repo, deriveCtx(ctx, repo));
   const outcomes = new Map(derived.findings.map((o) => [o.id, o]));
@@ -386,17 +384,22 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
       facts: { ...prev.facts, designation: publicDesignation(designationByObject.get(id)) },
     });
   }
-  for (const g of derived.graveyard.filter((x) => x.derived)) {
-    if (entries.has(g.id)) continue;
-    const e = mk({
-      id: g.id, kind: "graveyard", type: "graveyard", created: g.at.slice(0, 10), updated: g.at.slice(0, 10), authors: g.authors, targets: [g.subject],
-      state: g.kind, text: { summary: g.summary }, facts: { graveyard_kind: g.kind, reason_code: g.reason_code, subject: g.subject, derived: true },
-    });
-    entries.set(e.id, e);
-    for (const t of e.targets) {
-      let s = incoming.get(t);
-      if (!s) incoming.set(t, (s = new Set()));
-      s.add(e.id);
+  const derivedGraveyard = derived.graveyard.filter((x) => x.derived && !entries.has(x.id));
+  let incoming = base.incoming;
+  if (derivedGraveyard.length > 0) {
+    incoming = new Map(base.incoming);
+    for (const g of derivedGraveyard) {
+      const e = mk({
+        id: g.id, kind: "graveyard", type: "graveyard", created: g.at.slice(0, 10), updated: g.at.slice(0, 10), authors: g.authors, targets: [g.subject],
+        state: g.kind, text: { summary: g.summary }, facts: { graveyard_kind: g.kind, reason_code: g.reason_code, subject: g.subject, derived: true },
+      });
+      entries.set(e.id, e);
+      for (const t of e.targets) {
+        const existing = incoming.get(t);
+        const next = existing ? new Set(existing) : new Set<string>();
+        next.add(e.id);
+        incoming.set(t, next);
+      }
     }
   }
 
@@ -440,14 +443,28 @@ export const MAX_QUERY_TOKENS = 16;
 export function score(e: Entry, q: Set<string>, raw: string): number {
   if (raw && e.id.toLowerCase() === raw.toLowerCase()) return 1000;
   if (q.size === 0) return 0;
-  const lowerTitle = (e.text.title ?? "").toLowerCase();
-  const lowerAll = `${e.id} ${Object.values(e.text).join("\n")}`.toLowerCase();
+  const lowerTitle = e.text.title ? e.text.title.toLowerCase() : "";
+  let lowerFields: string[] | null = null;
   let s = 0;
   let n = 0;
   for (const t of q) {
     if (++n > MAX_QUERY_TOKENS) break;
-    if (lowerTitle && hasWord(lowerTitle, t)) s += 3;
-    else if (hasWord(lowerAll, t)) s += 1;
+    if (lowerTitle && hasWord(lowerTitle, t)) {
+      s += 3;
+      continue;
+    }
+    if (lowerFields === null) {
+      lowerFields = [e.id.toLowerCase()];
+      for (const [k, v] of Object.entries(e.text)) {
+        if (k !== "title" && v) lowerFields.push(v.toLowerCase());
+      }
+    }
+    for (let i = 0; i < lowerFields.length; i++) {
+      if (hasWord(lowerFields[i]!, t)) {
+        s += 1;
+        break;
+      }
+    }
   }
   return s;
 }

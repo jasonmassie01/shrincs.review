@@ -29,6 +29,7 @@ import { TitleIndex } from "./dedup.ts";
 import { isMisalignmentTask, recordMisalignmentGuardrailRelease } from "./graveyard-mission.ts";
 import { suggestAlternatives } from "./issue-map.ts";
 import { isSourcing, replenish, sourcingProgress, sourcingRefusal } from "./replenish.ts";
+import { readRecordBody } from "./repo-body.ts";
 import { lintText } from "./lint.ts";
 import {
   effectiveTier, isBadge, isConflicted, limits, newAccountAllowance, personRow, probation, requirePerson, syncException, throughput, type Capability, type PersonRow,
@@ -1861,7 +1862,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
         // The reviewer's plain-writing check reads the title, the summary and the opening sections (issue 13840).
         summary: envelope(String(f.summary ?? ""), f.id, author, boundary),
         claim: envelope(String(f.claim ?? ""), f.id, author, boundary),
-        body: envelope(bundle.finding.body, f.id, author, boundary),
+        body: envelope(readRecordBody(ctx.repoRoot, bundle.finding), f.id, author, boundary),
         evidence: bundle.evidence.map((p) => {
           const ev = readEvidenceCapped(ctx.repoRoot, p);
           return {
@@ -1873,7 +1874,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
         }),
       };
     } else {
-      const node = [...ctx.repo.nodes, ...ctx.repo.graveyard].find((n) => n.data.id === sid);
+      const node = ctx.repo.nodes.find((n) => n.data.id === sid) ?? ctx.repo.graveyard.find((n) => n.data.id === sid);
       if (node) {
         const author = node.data.authors?.[0] ?? null;
         subject.object = {
@@ -1884,7 +1885,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
           authors: node.data.authors,
           title: envelope(String(node.data.title ?? ""), sid, author, boundary),
           summary: envelope(String(node.data.summary ?? ""), sid, author, boundary),
-          body: envelope(node.body, sid, author, boundary),
+          body: envelope(readRecordBody(ctx.repoRoot, node), sid, author, boundary),
         };
       }
     }

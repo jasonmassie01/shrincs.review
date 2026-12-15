@@ -28,6 +28,7 @@ import {
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { tx } from "./db.ts";
+import { readRecordBody } from "./repo-body.ts";
 import { promotedMisalignmentDesignations } from "./graveyard-mission.ts";
 import { settleLedger } from "./settle.ts";
 import { runSqlSync } from "./sqlite-client.ts";
@@ -321,13 +322,13 @@ export function allDesignations(ctx: Ctx) {
 
 // ---------------------------------------------------------------- enqueue
 
-function hashRecord(r: RecordFile<unknown>): string {
-  return createHash("sha256").update(JSON.stringify([r.path, r.data, r.body])).digest("hex");
+function hashRecord(r: RecordFile<unknown>, repoRoot = ""): string {
+  return createHash("sha256").update(JSON.stringify([r.path, r.data, readRecordBody(repoRoot, r)])).digest("hex");
 }
 
 /** Hash of a finding's own record (path, front matter, body), without its reviews: the content a designation judged. */
-export function findingContentHash(b: FindingBundle): string {
-  return hashRecord(b.finding as RecordFile<unknown>);
+export function findingContentHash(b: FindingBundle, repoRoot = ""): string {
+  return hashRecord(b.finding as RecordFile<unknown>, repoRoot);
 }
 
 const findingHashCaches = new WeakMap<RepoContent, { bundles: Map<string, FindingBundle>; hashes: Map<string, string> }>();
@@ -345,7 +346,7 @@ function findingHashLookup(repo: RepoContent | null | undefined): (id: string) =
     if (known !== undefined) return known;
     const b = cache.bundles.get(id);
     if (!b) return undefined;
-    const h = findingContentHash(b);
+    const h = findingContentHash(b, repo.root);
     cache.hashes.set(id, h);
     return h;
   };
@@ -361,10 +362,15 @@ function countedSwarmReviews(ctx: Ctx, b: FindingBundle): RecordFile<ReviewFront
     .sort((a, z) => String(a.data.id).localeCompare(String(z.data.id)));
 }
 
-function hashFindingWithReviews(b: FindingBundle, reviews: RecordFile<ReviewFrontMatter>[]): string {
-  if (reviews.length === 0) return hashRecord(b.finding as RecordFile<unknown>);
+function hashFindingWithReviews(b: FindingBundle, reviews: RecordFile<ReviewFrontMatter>[], repoRoot = ""): string {
+  if (reviews.length === 0) return hashRecord(b.finding as RecordFile<unknown>, repoRoot);
   return createHash("sha256")
-    .update(JSON.stringify([b.finding.path, b.finding.data, b.finding.body, reviews.map((r) => [r.path, r.data, r.body])]))
+    .update(JSON.stringify([
+      b.finding.path,
+      b.finding.data,
+      readRecordBody(repoRoot, b.finding),
+      reviews.map((r) => [r.path, r.data, readRecordBody(repoRoot, r)]),
+    ]))
     .digest("hex");
 }
 
@@ -388,7 +394,7 @@ function candidates(ctx: Ctx, repo: RepoContent): Candidate[] {
     // Owner decision 2026-12-13: for findings, wait until at least `auto_review_min_swarm_reviews` (2) counted
     // independent swarm reviews have merged before enqueueing Claude to review the cumulative reviews and classify.
     if (minSwarm > 0 && isOpen && swarm.length < minSwarm) continue;
-    out.push({ kind: "finding", object: id, hash: hashFindingWithReviews(b, swarm), open: isOpen });
+    out.push({ kind: "finding", object: id, hash: hashFindingWithReviews(b, swarm, repo.root), open: isOpen });
   }
   const reviewsBySubject = new Map<string, RecordFile<ReviewFrontMatter>[]>();
   for (const review of repo.reviews) {
@@ -401,7 +407,7 @@ function candidates(ctx: Ctx, repo: RepoContent): Candidate[] {
     const id = n.data.id;
     if (typeof id !== "string") continue;
     const st = deriveNodeStatus(n as never, reviewsBySubject.get(id) ?? [], dctx);
-    out.push({ kind: "object", object: id, hash: hashRecord(n as RecordFile<unknown>), open: st === "draft" });
+    out.push({ kind: "object", object: id, hash: hashRecord(n as RecordFile<unknown>, repo.root), open: st === "draft" });
   }
   return out;
 }
@@ -569,7 +575,7 @@ function swarmReviewsForJob(ctx: Ctx, bundle: FindingBundle): AutoReviewSwarmRev
   return countedSwarmReviews(ctx, bundle).map((r) => {
     const d = r.data;
     const author = Array.isArray(d.authors) && typeof d.authors[0] === "number" ? d.authors[0] : null;
-    const raw = `---\n${JSON.stringify(d, null, 1)}\n---\n${r.body}`.slice(0, 12_000);
+    const raw = `---\n${JSON.stringify(d, null, 1)}\n---\n${readRecordBody(ctx.repoRoot, r)}`.slice(0, 12_000);
     return {
       id: String(d.id),
       reviewer: author,
@@ -591,7 +597,7 @@ export function buildJob(ctx: Ctx, j: JobRow, budgetMicros: number, now = ctx.no
   const rec = (findingBundle ? findingBundle.finding : (repo.nodes as RecordFile<{ id?: string }>[]).find((n) => n.data.id === j.object)) as RecordFile<Record<string, unknown>> | undefined;
   if (!rec) throw new Error(`object ${j.object} not in content`);
   const author = Array.isArray(rec.data.authors) && typeof rec.data.authors[0] === "number" ? rec.data.authors[0] : null;
-  const text = `---\n${JSON.stringify(rec.data, null, 1)}\n---\n${rec.body}`.slice(0, 120_000);
+  const text = `---\n${JSON.stringify(rec.data, null, 1)}\n---\n${readRecordBody(ctx.repoRoot, rec)}`.slice(0, 120_000);
   let severityPolicy = "";
   try {
     severityPolicy = readFileSync(join(ctx.repoRoot, "policy", "severity.yaml"), "utf8").slice(0, 20_000);
@@ -675,7 +681,7 @@ function claimReview(ctx: Ctx, j: JobRow, perItem: number, maxInFlight: number):
     // The finding record this dispatch sends (buildJob reads the same `ctx.repo` in this transaction); the result's
     // designation is bound to it, not to whatever the finding says when the result arrives.
     const bundle = j.kind === "finding" ? ctx.repo?.findings.find((b) => b.finding.data.id === j.object) : undefined;
-    const findingHash = bundle ? findingContentHash(bundle) : null;
+    const findingHash = bundle ? findingContentHash(bundle, ctx.repoRoot) : null;
     const claim = runSqlSync(
       ctx.db,
       Effect.gen(function* () {
@@ -944,7 +950,7 @@ export function applyResult(ctx: Ctx, ev: Record<string, unknown>, requestId: st
   // Bind the designation to the finding record the reviewer was sent (recorded at dispatch). A job dispatched before
   // that column existed falls back to the current record.
   const currentBundle = j.kind === "finding" ? repo?.findings.find((b) => b.finding.data.id === j.object) : undefined;
-  const findingHash = j.kind === "finding" ? (j.finding_hash ?? (currentBundle ? findingContentHash(currentBundle) : null)) : null;
+  const findingHash = j.kind === "finding" ? (j.finding_hash ?? (currentBundle ? findingContentHash(currentBundle, ctx.repoRoot) : null)) : null;
   const prior = designationRow(ctx, j.object);
   const applied = tx(ctx.db, () => {
     const written = runSqlSync(

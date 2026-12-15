@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import { parseFrontMatter } from "./frontmatter.ts";
 import { err, type Issue } from "./issues.ts";
-import { governancePaths, isAdapterRecord, isContainedPath, nameMatches, parseGovernance, repoPath, safeWalk } from "./loader.ts";
+import { governancePaths, isAdapterRecord, isContainedPath, nameMatches, parseGovernance, repoPath, safeWalk, type OnRecordHook } from "./loader.ts";
 import { nodeKindOf, type RecordKind } from "./schema.ts";
 import type {
   CommonFrontMatter,
@@ -208,6 +208,6 @@ export const loadPinData = Effect.fn("Checker.loadPinData")(function* (root: str
 });
 
 /** Promise boundary for loadRepoAsync; callers rely on the original FrontMatterError and filesystem errors. */
-export function runRepoLoad(root: string, issues?: Issue[], yieldEvery?: number): Promise<RepoContent> {
-  return Effect.runPromise(loadCheckout(root, { issues, yieldEvery }).pipe(Effect.provide(checkoutLayer)));
+export function runRepoLoad(root: string, issues?: Issue[], yieldEvery?: number, onRecord?: OnRecordHook): Promise<RepoContent> {
+  return Effect.runPromise(loadCheckout(root, { issues, yieldEvery, onRecord }).pipe(Effect.provide(checkoutLayer)));
 }

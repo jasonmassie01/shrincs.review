@@ -32,6 +32,7 @@ import { McpRuntime } from "./mcp/runtime.ts";
 import { handleMcpEffect } from "./mcp/server.ts";
 import { parseScope, watchItems, watchRss } from "./implementers.ts";
 import { RateLimiter } from "./ratelimit.ts";
+import { releaseHeap } from "./repo-body.ts";
 import { INTAKE_CSP, readSnapshot, renderIntake } from "./snapshot.ts";
 import { importRepo } from "./tasks.ts";
 import { isSchnitzel } from "./throughput.ts";
@@ -207,6 +208,7 @@ export function createApp(deps: Deps): App {
     importRepo(ctx, "startup", "system:import", deps.repo ?? undefined, {
       settle: !deps.contentSync && !isSupersededBootSha(ctx.db, deps.bootSha),
     });
+    releaseHeap();
   }
   const ipLimiter = new RateLimiter();
   const limiter = new RateLimiter();

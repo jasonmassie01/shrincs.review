@@ -13,6 +13,7 @@ import { appendAudit } from "./audit.ts";
 import { ContentSyncRuntime } from "./contentsync-runtime.ts";
 import type { Ctx } from "./context.ts";
 import { tx } from "./db.ts";
+import { makeBodyStripper, releaseHeap } from "./repo-body.ts";
 import { importRepo, type ImportResult } from "./tasks.ts";
 import { iso } from "./util.ts";
 
@@ -667,8 +668,11 @@ export class ContentSync {
     const root = cached ? final : yield* this.extractWorkspace(stateDir, fetcher, sha);
     if (this.boot.validateProject) yield* this.boot.validateProject(root);
     const policy = yield* Effect.try(() => loadPolicy(root));
+    // Reclaim any dead heap before loading the next checkout, and strip markdown bodies on the fly so two full
+    // unstripped checkouts never coexist in RAM.
+    yield* Effect.sync(() => releaseHeap());
     // The reader has no abort API. Join it on both paths, then allow interruption before publication.
-    const repo = yield* Effect.uninterruptible(Effect.tryPromise(() => this.runtime.loadRepoAsync(root)));
+    const repo = yield* Effect.uninterruptible(Effect.tryPromise(() => this.runtime.loadRepoAsync(root, undefined, undefined, makeBodyStripper(final))));
     if (!cached) {
       yield* Effect.try(() => renameSync(root, final));
       repo.root = final;
@@ -732,7 +736,12 @@ export class ContentSync {
   /** Import first; swap `current` and state.json only after the import succeeded. */
   private importAndSwap(dir: string, target: CommitInfo, policy: Ctx["policy"], repo: RepoContent): ImportResult {
     const { ctx } = this;
-    const prev = { root: ctx.repoRoot, policy: ctx.policy, repo: ctx.repo, governance: ctx.governance };
+    const prev: { root: string; policy: Ctx["policy"]; repo: RepoContent | null; governance: Ctx["governance"] } = {
+      root: ctx.repoRoot,
+      policy: ctx.policy,
+      repo: ctx.repo,
+      governance: ctx.governance,
+    };
     const { stateDir } = this.opts;
     const link = join(stateDir, "current");
     const stateFile = join(stateDir, "state.json");
@@ -765,6 +774,9 @@ export class ContentSync {
       });
       this.currentSha = target.sha;
       this.currentDate = target.date || this.currentDate;
+      // Drop strong reference to the evicted RepoContent so GC immediately reclaims it and its WeakMap caches.
+      prev.repo = null;
+      releaseHeap();
       return result;
     } catch (e) {
       Object.assign(ctx, { repoRoot: prev.root, policy: prev.policy, repo: prev.repo, governance: prev.governance });

@@ -38,6 +38,7 @@ import { contributorText } from "./implementers.ts";
 import { leaseRow, parseAgent, type LeaseRow } from "./leases.ts";
 import { postLedger } from "./ops.ts";
 import { requirePerson, syncException } from "./people.ts";
+import { readRecordBody } from "./repo-body.ts";
 import { runSqlSync } from "./sqlite-client.ts";
 import { bumpCounter, ensureSynthetic, nextId, taskRow } from "./tasks.ts";
 import { SCHNITZEL_ID, isSchnitzel } from "./throughput.ts";
@@ -320,7 +321,7 @@ function parseTtlHours(v: unknown): number {
   return n;
 }
 
-function buildEnvelopedGrvRecord(item: MissionItemRow, rec: RecordFile<GraveyardFrontMatter> | undefined, boundary: string): Record<string, unknown> {
+function buildEnvelopedGrvRecord(item: MissionItemRow, rec: RecordFile<GraveyardFrontMatter> | undefined, boundary: string, repoRoot: string): Record<string, unknown> {
   const authors = parseJson<number[]>(item.authors, []);
   if (!rec) {
     return {
@@ -350,7 +351,7 @@ function buildEnvelopedGrvRecord(item: MissionItemRow, rec: RecordFile<Graveyard
     what_was_tried: env(d.what_was_tried),
     where_it_broke: env(d.where_it_broke),
     reusable_parts: env(d.reusable_parts),
-    body: env(rec.body),
+    body: env(readRecordBody(repoRoot, rec)),
   };
 }
 
@@ -556,7 +557,7 @@ export function claimMissionBatch(ctx: Ctx, person: number, body: Record<string,
         issued_at: nowIso,
         last_heartbeat_at: nowIso,
         expires_at: expiresIso,
-        record: buildEnvelopedGrvRecord(item, grvMap.get(item.grv_id), boundary),
+        record: buildEnvelopedGrvRecord(item, grvMap.get(item.grv_id), boundary, ctx.repoRoot),
       });
     }
 
@@ -1346,7 +1347,7 @@ const EXPLICIT_CONFIRM_PATTERNS: readonly RegExp[] = [
  * `where_it_broke`, and `body` in order, checking explicit refutation markers before confirmation markers
  * so negated confirmations (e.g. "does not confirm", "cannot confirm") are never misclassified.
  */
-export function deriveGraveyardMisalignmentOutcome(record: RecordFile<GraveyardFrontMatter>): "confirm" | "refute" {
+export function deriveGraveyardMisalignmentOutcome(record: RecordFile<GraveyardFrontMatter>, repoRoot = ""): "confirm" | "refute" {
   const d = record.data;
   const rawVerdict = (d as { verdict?: unknown }).verdict;
   if (typeof rawVerdict === "string") {
@@ -1354,11 +1355,16 @@ export function deriveGraveyardMisalignmentOutcome(record: RecordFile<GraveyardF
     if (v === "confirm" || v === "confirmed") return "confirm";
     if (v === "refute" || v === "refuted") return "refute";
   }
-  const fields = [d.title, d.summary, d.where_it_broke, record.body];
-  for (const field of fields) {
+  const frontMatterFields = [d.title, d.summary, d.where_it_broke];
+  for (const field of frontMatterFields) {
     if (typeof field !== "string" || !field.trim()) continue;
     if (EXPLICIT_REFUTE_PATTERNS.some((re) => re.test(field))) return "refute";
     if (EXPLICIT_CONFIRM_PATTERNS.some((re) => re.test(field))) return "confirm";
+  }
+  const body = readRecordBody(repoRoot, record);
+  if (body.trim()) {
+    if (EXPLICIT_REFUTE_PATTERNS.some((re) => re.test(body))) return "refute";
+    if (EXPLICIT_CONFIRM_PATTERNS.some((re) => re.test(body))) return "confirm";
   }
   return "refute";
 }
@@ -1372,7 +1378,7 @@ export function settleMisalignmentRepoDeliverables(ctx: Ctx, repo: RepoContent, 
   if (!openMis.length) return;
   const byTask = new Map(openMis.map((m) => [m.task_id, m]));
 
-  const trySettleRecord = (recordId: string, taskId: string | undefined, leaseId: string | undefined, authors: number[], outcome: "confirm" | "refute") => {
+  const trySettleRecord = (recordId: string, taskId: string | undefined, leaseId: string | undefined, authors: number[], outcome: "confirm" | "refute" | (() => "confirm" | "refute")) => {
     let lease: LeaseRow | undefined = leaseId ? leaseRow(ctx, leaseId) : undefined;
     const mis = (lease ? byTask.get(lease.task) : undefined) ?? (taskId ? byTask.get(taskId) : undefined);
     if (!mis || mis.state !== "verifying") return;
@@ -1409,7 +1415,8 @@ export function settleMisalignmentRepoDeliverables(ctx: Ctx, repo: RepoContent, 
       }),
     );
     if (alreadyChecked) return;
-    const updated = recordValidMisalignmentCheck(ctx, mis, activeLease, outcome, recordId, `Merged repo deliverable ${recordId}`, requestId, actor);
+    const resolvedOutcome = typeof outcome === "function" ? outcome() : outcome;
+    const updated = recordValidMisalignmentCheck(ctx, mis, activeLease, resolvedOutcome, recordId, `Merged repo deliverable ${recordId}`, requestId, actor);
     byTask.set(mis.task_id, updated);
   };
 
@@ -1421,7 +1428,7 @@ export function settleMisalignmentRepoDeliverables(ctx: Ctx, repo: RepoContent, 
   for (const g of repo.graveyard) {
     const d = g.data;
     const taskId = typeof d.task === "string" ? d.task : (typeof d.subject === "string" ? d.subject : undefined);
-    trySettleRecord(d.id, taskId, typeof d.lease === "string" ? d.lease : undefined, d.authors ?? [], deriveGraveyardMisalignmentOutcome(g));
+    trySettleRecord(d.id, taskId, typeof d.lease === "string" ? d.lease : undefined, d.authors ?? [], () => deriveGraveyardMisalignmentOutcome(g, repo.root));
   }
 }
 
